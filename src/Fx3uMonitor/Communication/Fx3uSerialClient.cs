@@ -8,7 +8,7 @@ namespace Fx3uMonitor.Communication;
 /// 三菱 PLC FX3U Serial Port 通訊客戶端（9600, 7, Even, 1）。
 /// 負責讀取 X0~X17、Y0~Y17 狀態與強制 Y0~Y17 ON/OFF 指令。
 /// </summary>
-public sealed class Fx3uSerialClient : IDisposable
+public sealed class Fx3uSerialClient : IFx3uClient
 {
     public const byte Stx = 0x02;
     public const byte Etx = 0x03;

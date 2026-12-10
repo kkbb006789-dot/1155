@@ -94,11 +94,56 @@ public class Fx3uSerialClientTests
     }
 
     [Fact]
+    public void ParseDeviceReadResponse_SpecExample0235353834034333_DecodesCorrectBits()
+    {
+        // 規格書範例封包: 02 35 35 38 34 03 43 33 (範例 Checksum C3 與實際計算 D9 不同，於非嚴格模式驗證資料位元)
+        byte[] specFrame = [0x02, 0x35, 0x35, 0x38, 0x34, 0x03, 0x43, 0x33];
+
+        bool[] states = Fx3uSerialClient.ParseDeviceReadResponse(specFrame, validateChecksum: false);
+
+        Assert.Equal(16, states.Length);
+        Assert.True(states[0]);   // Y0 / X0
+        Assert.True(states[2]);   // Y2 / X2
+        Assert.True(states[4]);   // Y4 / X4
+        Assert.True(states[6]);   // Y6 / X6
+        Assert.True(states[10]);  // Y12 / X12
+        Assert.True(states[15]);  // Y17 / X17
+        Assert.Equal(6, states.Count(s => s));
+    }
+
+    [Fact]
     public void ParseDeviceReadResponse_InvalidChecksum_ThrowsInvalidDataException()
     {
         byte[] badChecksumFrame = [0x02, 0x35, 0x35, 0x38, 0x34, 0x03, 0x43, 0x33];
 
         Assert.Throws<InvalidDataException>(() => Fx3uSerialClient.ParseDeviceReadResponse(badChecksumFrame));
+    }
+
+    [Fact]
+    public void MockFx3uClient_ConnectForceAndRead_WorksAsExpected()
+    {
+        using IFx3uClient client = new MockFx3uClient();
+        Assert.False(client.IsConnected);
+
+        client.Connect("MOCK");
+        Assert.True(client.IsConnected);
+        Assert.Equal("MOCK", client.PortName);
+
+        Assert.True(client.ForceY(0, true));
+        Assert.True(client.ForceY(10, true));
+        bool[] yStates = client.ReadY0ToY17();
+        Assert.True(yStates[0]);
+        Assert.True(yStates[10]);
+        Assert.False(yStates[1]);
+
+        Assert.True(client.ForceY(0, false));
+        Assert.False(client.ReadY0ToY17()[0]);
+
+        ((MockFx3uClient)client).SetX(5, true);
+        Assert.True(client.ReadX0ToX17()[5]);
+
+        client.Disconnect();
+        Assert.False(client.IsConnected);
     }
 
     [Theory]

@@ -4,11 +4,11 @@ using Fx3uMonitor.Communication;
 
 namespace Fx3uMonitor;
 
-public sealed class MainForm : Form
+public sealed class Form1 : Form
 {
     private const int PollingIntervalMs = 200;
 
-    private readonly Fx3uSerialClient _client = new();
+    private IFx3uClient _client;
     private readonly System.Windows.Forms.Timer _pollTimer = new();
 
     private readonly LampIndicator[] _xLamps = new LampIndicator[Fx3uSerialClient.PointCount];
@@ -18,6 +18,7 @@ public sealed class MainForm : Form
 
     private ComboBox _cboPorts = null!;
     private Button _btnRefreshPorts = null!;
+    private CheckBox _chkMockMode = null!;
     private Button _btnConnect = null!;
     private Label _lblStatus = null!;
     private CheckBox _chkShowPollLog = null!;
@@ -26,8 +27,13 @@ public sealed class MainForm : Form
     private bool _isPolling;
     private bool _suppressPollLog = true;
 
-    public MainForm()
+    public Form1() : this(new Fx3uSerialClient())
     {
+    }
+
+    public Form1(IFx3uClient client)
+    {
+        _client = client ?? throw new ArgumentNullException(nameof(client));
         InitializeComponent();
         _client.TrafficLogged += OnClientTrafficLogged;
         _pollTimer.Interval = PollingIntervalMs;
@@ -96,9 +102,18 @@ public sealed class MainForm : Form
             Text = "重新整理",
             Width = 84,
             Height = 30,
-            Margin = new Padding(0, 3, 12, 0)
+            Margin = new Padding(0, 3, 10, 0)
         };
         _btnRefreshPorts.Click += (_, _) => RefreshComPorts();
+
+        _chkMockMode = new CheckBox
+        {
+            Text = "模擬模式 (Mock)",
+            AutoSize = true,
+            Checked = _client is MockFx3uClient,
+            Margin = new Padding(0, 7, 10, 0)
+        };
+        _chkMockMode.CheckedChanged += OnMockModeCheckedChanged;
 
         _btnConnect = new Button
         {
@@ -118,7 +133,7 @@ public sealed class MainForm : Form
             Margin = new Padding(6, 8, 0, 0)
         };
 
-        panel.Controls.AddRange([lblPort, _cboPorts, _btnRefreshPorts, _btnConnect, _lblStatus]);
+        panel.Controls.AddRange([lblPort, _cboPorts, _btnRefreshPorts, _chkMockMode, _btnConnect, _lblStatus]);
         return panel;
     }
 
@@ -272,6 +287,14 @@ public sealed class MainForm : Form
     {
         string? previous = _cboPorts.SelectedItem as string;
         _cboPorts.Items.Clear();
+
+        if (_chkMockMode.Checked)
+        {
+            _cboPorts.Items.Add("MOCK");
+            _cboPorts.SelectedIndex = 0;
+            return;
+        }
+
         string[] ports = Fx3uSerialClient.GetAvailablePorts();
         _cboPorts.Items.AddRange(ports);
 
@@ -280,6 +303,20 @@ public sealed class MainForm : Form
             int idx = previous is not null ? Array.IndexOf(ports, previous) : -1;
             _cboPorts.SelectedIndex = idx >= 0 ? idx : 0;
         }
+    }
+
+    private void OnMockModeCheckedChanged(object? sender, EventArgs e)
+    {
+        if (_client.IsConnected)
+        {
+            return;
+        }
+
+        _client.TrafficLogged -= OnClientTrafficLogged;
+        _client.Dispose();
+        _client = _chkMockMode.Checked ? new MockFx3uClient() : new Fx3uSerialClient();
+        _client.TrafficLogged += OnClientTrafficLogged;
+        RefreshComPorts();
     }
 
     private void OnConnectButtonClick(object? sender, EventArgs e)
@@ -293,7 +330,8 @@ public sealed class MainForm : Form
             return;
         }
 
-        if (_cboPorts.SelectedItem is not string portName || string.IsNullOrWhiteSpace(portName))
+        string? portName = _cboPorts.SelectedItem as string;
+        if (string.IsNullOrWhiteSpace(portName))
         {
             MessageBox.Show(this, "請先選擇可用的 COM Port。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
@@ -437,8 +475,9 @@ public sealed class MainForm : Form
 
     private void UpdateUiConnectionState(bool connected)
     {
-        _cboPorts.Enabled = !connected;
-        _btnRefreshPorts.Enabled = !connected;
+        _cboPorts.Enabled = !connected && !_chkMockMode.Checked;
+        _btnRefreshPorts.Enabled = !connected && !_chkMockMode.Checked;
+        _chkMockMode.Enabled = !connected;
         _btnConnect.Text = connected ? "斷線" : "連線";
         _lblStatus.Text = connected
             ? $"● 已連線 ({_client.PortName} | 9600, 7, E, 1)"
