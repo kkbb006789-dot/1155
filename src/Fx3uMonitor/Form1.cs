@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
 using Fx3uMonitor.Communication;
+using Fx3uMonitor.MechatronicsQ2;
+using Fx3uMonitor.Vision;
 
 namespace Fx3uMonitor;
 
@@ -9,6 +11,13 @@ public sealed class Form1 : Form
     private const int PollingIntervalMs = 200;
 
     private IFx3uClient _client;
+    private VirtualPhysicalTwinClient _twinClient;
+    private readonly FeedingChuteManager _feedingChute = new();
+    private readonly MechatronicsQ2Map _q2Map = new();
+    private Q2StateMachine _q2StateMachine;
+    private MechatronicsQ2Controller _q2Controller;
+    private MechatronicsQ2Panel _q2Panel = null!;
+    private TeachableMachineVisionPanel _visionPanel = null!;
     private readonly System.Windows.Forms.Timer _pollTimer = new();
 
     private readonly LampIndicator[] _xLamps = new LampIndicator[Fx3uSerialClient.PointCount];
@@ -19,6 +28,7 @@ public sealed class Form1 : Form
     private ComboBox _cboPorts = null!;
     private Button _btnRefreshPorts = null!;
     private CheckBox _chkMockMode = null!;
+    private CheckBox _chkTwinSync = null!;
     private Button _btnConnect = null!;
     private Label _lblStatus = null!;
     private CheckBox _chkShowPollLog = null!;
@@ -34,6 +44,9 @@ public sealed class Form1 : Form
     public Form1(IFx3uClient client)
     {
         _client = client ?? throw new ArgumentNullException(nameof(client));
+        _twinClient = new VirtualPhysicalTwinClient(_client);
+        _q2StateMachine = new Q2StateMachine(_q2Map);
+        _q2Controller = new MechatronicsQ2Controller(_twinClient, _q2Map.ToIoMap());
         InitializeComponent();
         _client.TrafficLogged += OnClientTrafficLogged;
         _pollTimer.Interval = PollingIntervalMs;
@@ -45,32 +58,61 @@ public sealed class Form1 : Form
 
     private void InitializeComponent()
     {
-        Text = "三菱 PLC FX3U 機台監控介面 (Step 1)";
+        Text = "三菱 PLC FX3U 機台監控介面（階段一 + 機丙第二題 + 視覺辨識）";
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(920, 640);
-        MinimumSize = new Size(880, 600);
+        ClientSize = new Size(960, 720);
+        MinimumSize = new Size(920, 660);
         Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Regular);
 
-        var rootLayout = new TableLayoutPanel
+        var outerLayout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 5,
-            Padding = new Padding(12)
+            RowCount = 2,
+            Padding = new Padding(10)
         };
-        rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
-        rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 130));
-        rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 130));
-        rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
-        rootLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        outerLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+        outerLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        rootLayout.Controls.Add(BuildConnectionPanel(), 0, 0);
-        rootLayout.Controls.Add(BuildLampGroup("讀取 X 接點狀態 (X0~X7, X10~X17)", "X", _xLamps), 0, 1);
-        rootLayout.Controls.Add(BuildLampGroup("讀取 Y 接點狀態 (Y0~Y7, Y10~Y17)", "Y", _yLamps), 0, 2);
-        rootLayout.Controls.Add(BuildOutputButtonGroup(), 0, 3);
-        rootLayout.Controls.Add(BuildLogGroup(), 0, 4);
+        var tabControl = new TabControl { Dock = DockStyle.Fill };
 
-        Controls.Add(rootLayout);
+        var tabStep1 = new TabPage("階段一：FX3U I/O 監控");
+        var step1Layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 4,
+            Padding = new Padding(6)
+        };
+        step1Layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 130));
+        step1Layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 130));
+        step1Layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
+        step1Layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        step1Layout.Controls.Add(BuildLampGroup("讀取 X 接點狀態 (X0~X7, X10~X17)", "X", _xLamps), 0, 0);
+        step1Layout.Controls.Add(BuildLampGroup("讀取 Y 接點狀態 (Y0~Y7, Y10~Y17)", "Y", _yLamps), 0, 1);
+        step1Layout.Controls.Add(BuildOutputButtonGroup(), 0, 2);
+        step1Layout.Controls.Add(BuildLogGroup(), 0, 3);
+        tabStep1.Controls.Add(step1Layout);
+
+        var tabStep2 = new TabPage("階段二：機丙第二題（顏色與姿勢控制）");
+        _q2Panel = new MechatronicsQ2Panel(_client, _q2Controller, _q2StateMachine);
+        _q2Panel.StateChangedRequested += () => _ = PollOnceAsync();
+        tabStep2.Controls.Add(_q2Panel);
+
+        var tabStep3 = new TabPage("階段三：視覺辨識 (Teachable Machine)");
+        _visionPanel = new TeachableMachineVisionPanel(_twinClient, _feedingChute);
+        _visionPanel.PlcOutputChanged += () => _ = PollOnceAsync();
+        tabStep3.Controls.Add(_visionPanel);
+
+        tabControl.TabPages.Add(tabStep1);
+        tabControl.TabPages.Add(tabStep2);
+        tabControl.TabPages.Add(tabStep3);
+
+        outerLayout.Controls.Add(BuildConnectionPanel(), 0, 0);
+        outerLayout.Controls.Add(tabControl, 0, 1);
+
+        Controls.Add(outerLayout);
     }
 
     private Control BuildConnectionPanel()
@@ -115,6 +157,15 @@ public sealed class Form1 : Form
         };
         _chkMockMode.CheckedChanged += OnMockModeCheckedChanged;
 
+        _chkTwinSync = new CheckBox
+        {
+            Text = "虛實同動",
+            AutoSize = true,
+            Checked = true,
+            Margin = new Padding(0, 7, 10, 0)
+        };
+        _chkTwinSync.CheckedChanged += (_, _) => _twinClient.IsTwinSyncEnabled = _chkTwinSync.Checked;
+
         _btnConnect = new Button
         {
             Text = "連線",
@@ -133,7 +184,7 @@ public sealed class Form1 : Form
             Margin = new Padding(6, 8, 0, 0)
         };
 
-        panel.Controls.AddRange([lblPort, _cboPorts, _btnRefreshPorts, _chkMockMode, _btnConnect, _lblStatus]);
+        panel.Controls.AddRange([lblPort, _cboPorts, _btnRefreshPorts, _chkMockMode, _chkTwinSync, _btnConnect, _lblStatus]);
         return panel;
     }
 
@@ -313,10 +364,19 @@ public sealed class Form1 : Form
         }
 
         _client.TrafficLogged -= OnClientTrafficLogged;
-        _client.Dispose();
+        _twinClient.Dispose();
         _client = _chkMockMode.Checked ? new MockFx3uClient() : new Fx3uSerialClient();
+        _twinClient = new VirtualPhysicalTwinClient(_client)
+        {
+            IsTwinSyncEnabled = _chkTwinSync.Checked
+        };
         _client.TrafficLogged += OnClientTrafficLogged;
+        _q2StateMachine = new Q2StateMachine(_q2Map);
+        _q2Controller = new MechatronicsQ2Controller(_twinClient, _q2Map.ToIoMap());
+        _q2Panel.BindClient(_client, _q2Controller, _q2StateMachine);
+        _visionPanel.BindClient(_twinClient);
         RefreshComPorts();
+        UpdateUiConnectionState(connected: false);
     }
 
     private void OnConnectButtonClick(object? sender, EventArgs e)
@@ -366,16 +426,22 @@ public sealed class Form1 : Form
         _isPolling = true;
         try
         {
-            var (xStates, yStates) = await Task.Run(() =>
+            var (xStates, yStates, q2Snapshot, smSnapshot) = await Task.Run(() =>
             {
-                bool[] x = _client.ReadX0ToX17();
-                bool[] y = _client.ReadY0ToY17();
-                return (x, y);
+                bool[] x = _twinClient.ReadX0ToX17();
+                bool[] y = _twinClient.ReadY0ToY17();
+                _q2StateMachine.SyncEmergencyStopFromInputs(x);
+                Q2StatusSnapshot snapshot = _q2Controller.UpdateFromInputs(x, y);
+                Q2StateMachineSnapshot stateMachineSnapshot = _q2StateMachine.GetSnapshot();
+                bool[] latestY = _twinClient.ReadY0ToY17();
+                return (x, latestY, snapshot, stateMachineSnapshot);
             });
 
             if (!IsDisposed && _client.IsConnected)
             {
                 ApplyStates(xStates, yStates);
+                _q2Panel.UpdateLatestInputs(xStates);
+                _q2Panel.RefreshView(q2Snapshot, smSnapshot, yStates);
             }
         }
         catch (Exception ex)
@@ -438,6 +504,17 @@ public sealed class Form1 : Form
 
     private void ApplyStates(bool[] xStates, bool[] yStates)
     {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            Invoke(() => ApplyStates(xStates, yStates));
+            return;
+        }
+
         for (int i = 0; i < Fx3uSerialClient.PointCount; i++)
         {
             _xLamps[i].IsOn = xStates[i];
@@ -448,6 +525,17 @@ public sealed class Form1 : Form
 
     private void ApplyYStates(bool[] yStates)
     {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            Invoke(() => ApplyYStates(yStates));
+            return;
+        }
+
         for (int i = 0; i < Fx3uSerialClient.PointCount; i++)
         {
             bool isOn = yStates[i];
@@ -462,6 +550,17 @@ public sealed class Form1 : Form
 
     private void ResetIndicators()
     {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            Invoke(ResetIndicators);
+            return;
+        }
+
         for (int i = 0; i < Fx3uSerialClient.PointCount; i++)
         {
             _xLamps[i].IsOn = false;
@@ -475,6 +574,17 @@ public sealed class Form1 : Form
 
     private void UpdateUiConnectionState(bool connected)
     {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            Invoke(() => UpdateUiConnectionState(connected));
+            return;
+        }
+
         _cboPorts.Enabled = !connected && !_chkMockMode.Checked;
         _btnRefreshPorts.Enabled = !connected && !_chkMockMode.Checked;
         _chkMockMode.Enabled = !connected;
@@ -488,6 +598,8 @@ public sealed class Form1 : Form
         {
             btn.Enabled = connected;
         }
+
+        _q2Panel.RefreshView(_q2Controller.GetSnapshot(), _q2StateMachine.GetSnapshot(), _currentYStates);
     }
 
     private void OnClientTrafficLogged(string message)
@@ -503,14 +615,14 @@ public sealed class Form1 : Form
 
     private void AppendLog(string message)
     {
-        if (IsDisposed)
+        if (IsDisposed || Disposing)
         {
             return;
         }
 
         if (InvokeRequired)
         {
-            BeginInvoke(() => AppendLog(message));
+            Invoke(() => AppendLog(message));
             return;
         }
 

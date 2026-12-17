@@ -1,4 +1,5 @@
 using System.Globalization;
+using Fx3uMonitor.MechatronicsQ2;
 
 namespace Fx3uMonitor.Communication;
 
@@ -13,6 +14,8 @@ public sealed class MockFx3uClient : IFx3uClient
     private bool _isConnected;
     private string? _portName;
     private bool _disposed;
+    private Q2WorkpieceKind _currentSimulatedWorkpiece = Q2WorkpieceKind.None;
+    private bool _isEmergencyStopActive;
 
     public event Action<string>? TrafficLogged;
 
@@ -125,6 +128,146 @@ public sealed class MockFx3uClient : IFx3uClient
         lock (_syncLock)
         {
             _xStates[xIndex] = isOn;
+            if (xIndex == MechatronicsQ2Map.X17)
+            {
+                _isEmergencyStopActive = !isOn;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 取得目前模擬投入的工件類型。
+    /// </summary>
+    public Q2WorkpieceKind CurrentSimulatedWorkpiece
+    {
+        get
+        {
+            lock (_syncLock)
+            {
+                return _currentSimulatedWorkpiece;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 取得目前模擬急停是否觸發中。
+    /// </summary>
+    public bool IsEmergencyStopActive
+    {
+        get
+        {
+            lock (_syncLock)
+            {
+                return _isEmergencyStopActive;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 投入指定類型工件（紅色正面 / 紅色反面 / 黑色），並同步更新感測器 X10 / X11 與推料端點。
+    /// </summary>
+    public void InjectWorkpiece(Q2WorkpieceKind workpiece)
+    {
+        lock (_syncLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _currentSimulatedWorkpiece = workpiece;
+
+            switch (workpiece)
+            {
+                case Q2WorkpieceKind.RedUpright:
+                    _xStates[MechatronicsQ2Map.X10] = true;
+                    _xStates[MechatronicsQ2Map.X11] = true;
+                    break;
+                case Q2WorkpieceKind.RedInverted:
+                    _xStates[MechatronicsQ2Map.X10] = false;
+                    _xStates[MechatronicsQ2Map.X11] = true;
+                    break;
+                case Q2WorkpieceKind.Black:
+                    _xStates[MechatronicsQ2Map.X10] = false;
+                    _xStates[MechatronicsQ2Map.X11] = false;
+                    break;
+                case Q2WorkpieceKind.None:
+                    _xStates[MechatronicsQ2Map.X10] = false;
+                    _xStates[MechatronicsQ2Map.X11] = false;
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(workpiece), workpiece, "不支援的工件類型。");
+            }
+
+            TrafficLogged?.Invoke($"[MOCK] 投入模擬工件: {workpiece} (X10={_xStates[MechatronicsQ2Map.X10]}, X11={_xStates[MechatronicsQ2Map.X11]})");
+        }
+    }
+
+    /// <summary>
+    /// 投入紅色正面 (RedUpright) 模擬工件。
+    /// </summary>
+    public void SimulateRedUprightWorkpiece() => InjectWorkpiece(Q2WorkpieceKind.RedUpright);
+
+    /// <summary>
+    /// 投入紅色反面 (RedInverted) 模擬工件。
+    /// </summary>
+    public void SimulateRedInvertedWorkpiece() => InjectWorkpiece(Q2WorkpieceKind.RedInverted);
+
+    /// <summary>
+    /// 投入黑色 (Black) 模擬工件。
+    /// </summary>
+    public void SimulateBlackWorkpiece() => InjectWorkpiece(Q2WorkpieceKind.Black);
+
+    /// <summary>
+    /// 模擬觸發緊急停止（X17 NC 接點斷開為 false，並切斷驅動輸出）。
+    /// </summary>
+    public void TriggerEmergencyStop()
+    {
+        lock (_syncLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _isEmergencyStopActive = true;
+            _xStates[MechatronicsQ2Map.X17] = false;
+
+            _yStates[MechatronicsQ2Map.Y0] = false;
+            _yStates[MechatronicsQ2Map.Y1] = false;
+            _yStates[MechatronicsQ2Map.Y2] = false;
+            _yStates[MechatronicsQ2Map.Y3] = false;
+            _yStates[MechatronicsQ2Map.Y4] = false;
+            _yStates[MechatronicsQ2Map.Y6] = false;
+            _yStates[MechatronicsQ2Map.Y7] = false;
+            _yStates[MechatronicsQ2Map.Y15] = false;
+
+            TrafficLogged?.Invoke("[MOCK] 觸發緊急停止 (X17=OFF)");
+        }
+    }
+
+    /// <summary>
+    /// 模擬解除緊急停止（X17 NC 接點恢復閉合為 true）。
+    /// </summary>
+    public void ReleaseEmergencyStop()
+    {
+        lock (_syncLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _isEmergencyStopActive = false;
+            _xStates[MechatronicsQ2Map.X17] = true;
+            TrafficLogged?.Invoke("[MOCK] 解除緊急停止 (X17=ON)");
+        }
+    }
+
+    /// <summary>
+    /// 將模擬 PLC 輸入點重設為機械原點狀態（X1/X2/X6/X17=ON，其餘感測歸零）。
+    /// </summary>
+    public void ResetToMechanicalHome()
+    {
+        lock (_syncLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            Array.Clear(_xStates);
+            _xStates[MechatronicsQ2Map.X1] = true;
+            _xStates[MechatronicsQ2Map.X2] = true;
+            _xStates[MechatronicsQ2Map.X6] = true;
+            _xStates[MechatronicsQ2Map.X17] = true;
+            _isEmergencyStopActive = false;
+            _currentSimulatedWorkpiece = Q2WorkpieceKind.None;
+            TrafficLogged?.Invoke("[MOCK] 重設為機械原點狀態");
         }
     }
 
